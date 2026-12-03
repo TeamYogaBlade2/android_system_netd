@@ -298,6 +298,19 @@ WARN_UNUSED_RESULT int modifyIpRule(uint16_t action, uint32_t priority, uint8_t 
     for (size_t i = 0; i < ARRAY_SIZE(AF_FAMILIES); ++i) {
         rule.family = AF_FAMILIES[i];
         if (int ret = sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov), nullptr)) {
+            // B8000: 内核 3.4.67 的 fib_rules 不支持 FRA_UID_RANGE（没有 uidrange 规则），
+            // 带 uid 范围的规则会返回 EINVAL。缺少这些规则只会影响转发/被 tethering
+            // 使用的包，不影响普通应用和系统守护进程上网，所以这里降级为"跳过"。
+            // 不处理的话 addInterfaceToNetwork 整体失败，接口无法加入 netId，
+            // 直接导致 DNS 解析失败（netd: interface wlan0 not assigned to any netId）。
+            if (isUidRule && ret == -EINVAL) {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    ALOGI("kernel lacks FRA_UID_RANGE support, skipping uid rules");
+                }
+                break;
+            }
             if (!(action == RTM_DELRULE && ret == -ENOENT && priority == RULE_PRIORITY_TETHERING)) {
                 // Don't log when deleting a tethering rule that's not there. This matches the
                 // behaviour of clearTetheringRules, which ignores ENOENT in this case.
